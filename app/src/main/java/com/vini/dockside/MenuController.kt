@@ -42,6 +42,7 @@ class MenuController(
         val FAN_NAMES = listOf("Desligado", "Silencioso", "Inteligente", "Esporte", "Personalizado")
         val SLEEP_TIMER_OPTIONS = listOf("Desligado", "30 min", "60 min")
         const val TAG_SUB_APPS = "sub_quick_apps"
+        const val TAG_SUB_MINIPAD = "sub_minipad_pc"
     }
 
     private val clockFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
@@ -77,6 +78,9 @@ class MenuController(
     }
 
     init {
+        actions.onMediaStateChanged = {
+            if (isOpen) updateOverlay()
+        }
         overlay.onKey = { ev -> onKey(ev) }
         overlay.onMotion = { ev -> onMotion(ev) }
         overlay.statusProvider = {
@@ -163,6 +167,13 @@ class MenuController(
         onKey(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
     }
 
+    private fun triggerMediaAction(action: () -> Unit) {
+        action()
+        updateOverlay()
+        handler.postDelayed({ updateOverlay() }, 250L)
+        handler.postDelayed({ updateOverlay() }, 700L)
+    }
+
     private fun handleTriggerMotion(ev: MotionEvent) {
         if (!isOpen || isMouseMode) return
         val rTrig = ev.getAxisValue(MotionEvent.AXIS_RTRIGGER)
@@ -171,8 +182,7 @@ class MenuController(
 
         if (value > 0.6f && !r2Latched) {
             r2Latched = true
-            actions.playPause()
-            updateOverlay()
+            triggerMediaAction { actions.playPause() }
         } else if (value < 0.2f) {
             r2Latched = false
         }
@@ -182,20 +192,31 @@ class MenuController(
 
     private fun quickGridItems(): List<QuickGridItem> {
         val wifiOn = actions.isWifiEnabled()
+        val btOn = actions.isBluetoothEnabled()
         val directOn = prefs.bypassCharging
+        val limit80On = prefs.chargeLimit80
         return listOf(
-            QuickGridItem(0, "Wi-Fi", wifiOn) { actions.toggleWifi(); updateOverlay() },
-            QuickGridItem(1, "BT", false) { actions.openBluetoothSettings(); close() },
-            QuickGridItem(2, "Carregamento Direto", directOn) { toggleDirectPower() },
-            QuickGridItem(3, "Mouse", false) { enterMouse() },
-            QuickGridItem(4, "Print", false) { actions.takeScreenshot(); close() },
-            QuickGridItem(5, "Energia", false) { openPowerModal() },
+            QuickGridItem(0, "Wi-Fi", wifiOn) {
+                actions.toggleWifi { close() }
+                updateOverlay()
+            },
+            QuickGridItem(1, "BT", btOn) { actions.openBluetoothSettings(); close() },
+            QuickGridItem(2, "Energia Direta", directOn) { toggleDirectPower() },
+            QuickGridItem(3, "Limite 80%", limit80On) { toggleChargeLimit80() },
+            QuickGridItem(4, "Mouse", false) { enterMouse() },
+            QuickGridItem(5, "Desligar", false) { openPowerModal() },
         )
     }
 
     private fun toggleDirectPower() {
         prefs.bypassCharging = !prefs.bypassCharging
         actions.setDirectPower(prefs.bypassCharging)
+        updateOverlay()
+    }
+
+    private fun toggleChargeLimit80() {
+        prefs.chargeLimit80 = !prefs.chargeLimit80
+        actions.setChargeLimit80(prefs.chargeLimit80)
         updateOverlay()
     }
 
@@ -247,11 +268,13 @@ class MenuController(
     private fun systemItems(): List<MenuItem> {
         val muted = actions.isMuted()
         val pct = actions.volumePercent()
-        val dnd = actions.isDndEnabled()
         val screenOff = prefs.internalScreenOff
         val perf = prefs.perfMode.coerceIn(0, 2)
         val fan = prefs.fanMode.coerceIn(0, 4)
-        val timerLabel = SLEEP_TIMER_OPTIONS[sleepTimerOptionIndex]
+
+        val isFanLocked = System.currentTimeMillis() < prefs.fanLockedUntil
+        val remainingSec = if (isFanLocked) maxOf(1L, (prefs.fanLockedUntil - System.currentTimeMillis()) / 1000L) else 0L
+        val fanLabel = if (isFanLocked) "Modo do Cooler: Esporte (🔒 ${remainingSec}s)" else "Modo do Cooler: ${FAN_NAMES[fan]}"
 
         return listOf(
             MenuItem(
@@ -260,9 +283,9 @@ class MenuController(
                 onRight = { actions.adjustVolume(+1); updateOverlay() },
                 progress = if (muted) 0 else pct,
             ) { actions.toggleMute(); updateOverlay() },
-            MenuItem("Não Perturbe: ${if (dnd) "Ativado" else "Desativado"}") {
-                actions.toggleDnd()
-                updateOverlay()
+            MenuItem("Saída de Áudio (HDMI / Bluetooth)") {
+                actions.openAudioOutputSettings()
+                close()
             },
             MenuItem("Desligar Tela Interna: ${if (screenOff) "Sim" else "Não"}") {
                 prefs.internalScreenOff = !prefs.internalScreenOff
@@ -275,16 +298,18 @@ class MenuController(
                 onRight = { changePerfProfile(+1) },
             ) { changePerfProfile(+1) },
             MenuItem(
-                "Modo do Cooler: ${FAN_NAMES[fan]}",
-                onLeft = { changeFanMode(-1) },
-                onRight = { changeFanMode(+1) },
-            ) { changeFanMode(+1) },
-            MenuItem(
-                "Temporizador: $timerLabel",
-                onLeft = { cycleSleepTimer(-1) },
-                onRight = { cycleSleepTimer(+1) },
-            ) { cycleSleepTimer(+1) },
+                fanLabel,
+                enabled = !isFanLocked,
+                onLeft = { if (!isFanLocked) changeFanMode(-1) },
+                onRight = { if (!isFanLocked) changeFanMode(+1) },
+            ) { if (!isFanLocked) changeFanMode(+1) },
         )
+    }
+
+    private fun isPcApp(pkg: String?): Boolean {
+        if (pkg == null) return false
+        val lower = pkg.lowercase()
+        return lower.contains("gamenative") || lower.contains("gamehub") || lower.contains("droiddeck")
     }
 
     private fun optionItems(): List<MenuItem> {
@@ -293,6 +318,11 @@ class MenuController(
         val hasRule = hasPkg && prefs.hasAutoProfile(pkg!!)
         val perfName = PERF_NAMES[prefs.perfMode.coerceIn(0, 2)]
         val fanName = FAN_NAMES[prefs.fanMode.coerceIn(0, 4)]
+        val dnd = actions.isDndEnabled()
+        val timerLabel = SLEEP_TIMER_OPTIONS[sleepTimerOptionIndex]
+        val thermalOn = prefs.thermalProtection
+        val xboxP1On = prefs.xboxOnlyP1
+        val hudOn = prefs.telemetryHud
 
         val autoLabel = if (hasPkg) {
             val name = host.appLabel(pkg!!)
@@ -301,7 +331,16 @@ class MenuController(
             "Auto-Perfil por App (Aguardando app)"
         }
 
-        return listOf(
+        val items = mutableListOf(
+            MenuItem("Não Perturbe: ${if (dnd) "Ativado" else "Desativado"}") {
+                actions.toggleDnd()
+                updateOverlay()
+            },
+            MenuItem(
+                "Temporizador: $timerLabel",
+                onLeft = { cycleSleepTimer(-1) },
+                onRight = { cycleSleepTimer(+1) },
+            ) { cycleSleepTimer(+1) },
             MenuItem(autoLabel, enabled = hasPkg) {
                 if (hasPkg) {
                     if (hasRule) {
@@ -312,14 +351,38 @@ class MenuController(
                     updateOverlay()
                 }
             },
-            MenuItem("Saída de Áudio (HDMI / Bluetooth)") {
-                actions.openAudioOutputSettings()
-                close()
-            },
-            MenuItem("Shizuku: ${ShizukuHelper.statusString()}") {
-                ShizukuHelper.requestPermission()
+            MenuItem("Proteção Térmica: ${if (thermalOn) "Ativada (85°C)" else "Desativada"}") {
+                prefs.thermalProtection = !prefs.thermalProtection
                 updateOverlay()
             },
+            MenuItem("Somente Controle Xbox (P1): ${if (xboxP1On) "Ativado" else "Desativado"}") {
+                prefs.xboxOnlyP1 = !prefs.xboxOnlyP1
+                actions.setXboxOnlyP1(prefs.xboxOnlyP1)
+                updateOverlay()
+            },
+            MenuItem("HUD de Telemetria: ${if (hudOn) "Ativado" else "Desativado"}") {
+                prefs.telemetryHud = !prefs.telemetryHud
+                updateOverlay()
+            }
+        )
+
+        if (isPcApp(pkg)) {
+            items += MenuItem("Mini-Pad PC  >", tag = TAG_SUB_MINIPAD) {
+                focusArea = FocusArea.SUB_LIST
+                subListSelected = 0
+                updateOverlay()
+            }
+        }
+
+        return items
+    }
+
+    private fun subPcMiniPadItems(): List<MenuItem> {
+        return listOf(
+            MenuItem("ESC") { actions.injectPcKeyCommand("input keyevent 111") },
+            MenuItem("Enter") { actions.injectPcKeyCommand("input keyevent 66") },
+            MenuItem("Alt+Enter") { actions.injectPcKeyCommand("input keycombination 113 66") },
+            MenuItem("Alt+F4") { actions.injectPcKeyCommand("input keycombination 113 134") }
         )
     }
 
@@ -332,6 +395,7 @@ class MenuController(
     }
 
     private fun changeFanMode(delta: Int) {
+        if (System.currentTimeMillis() < prefs.fanLockedUntil) return
         val current = prefs.fanMode.coerceIn(0, 4)
         val next = Math.floorMod(current + delta, 5)
         prefs.fanMode = next
@@ -426,8 +490,14 @@ class MenuController(
         val gSel = if (focusTarget == FocusTarget.SIDE_PANEL && focusArea == FocusArea.GRID) gridSelected else null
         val lSel = if (focusTarget == FocusTarget.SIDE_PANEL && focusArea == FocusArea.LIST) listSelected else null
 
-        val showSub = (tab == TAB_CONTROLS && (focusArea == FocusArea.SUB_LIST || (focusArea == FocusArea.LIST && listItems.getOrNull(listSelected)?.tag == TAG_SUB_APPS)))
-        subListItems = if (showSub) subQuickAppItems() else emptyList()
+        val showSubApps = (tab == TAB_CONTROLS && (focusArea == FocusArea.SUB_LIST || (focusArea == FocusArea.LIST && listItems.getOrNull(listSelected)?.tag == TAG_SUB_APPS)))
+        val showSubPc = (tab == TAB_OPTIONS && (focusArea == FocusArea.SUB_LIST || (focusArea == FocusArea.LIST && listItems.getOrNull(listSelected)?.tag == TAG_SUB_MINIPAD)))
+
+        subListItems = when {
+            showSubApps -> subQuickAppItems()
+            showSubPc -> subPcMiniPadItems()
+            else -> emptyList()
+        }
         val subSel = if (focusTarget == FocusTarget.SIDE_PANEL && focusArea == FocusArea.SUB_LIST) subListSelected else null
 
         val mediaFocused = (focusTarget == FocusTarget.MEDIA_CARD)
@@ -454,6 +524,18 @@ class MenuController(
             ModalState.NONE -> null
         }
 
+        val telemetryData = if (prefs.telemetryHud) {
+            TelemetryData(
+                socTemp = actions.readSocTemperature(),
+                fanName = FAN_NAMES[prefs.fanMode.coerceIn(0, 4)],
+                thorBattery = actions.batteryPercent(),
+                isCharging = actions.isCharging(),
+                bypass = prefs.bypassCharging,
+                limit80 = prefs.chargeLimit80,
+                padBattery = host.controllerBatteryPercent()
+            )
+        } else null
+
         overlay.setPage(
             heading = null,
             tabs = TAB_LABELS,
@@ -462,11 +544,12 @@ class MenuController(
             gridSelected = gSel,
             items = listItems,
             listSelected = lSel,
-            subListItems = if (showSub) subListItems else null,
+            subListItems = if (showSubApps || showSubPc) subListItems else null,
             subListSelected = subSel,
             mediaData = mediaData,
             mediaFocused = mediaFocused,
-            modalData = mData
+            modalData = mData,
+            telemetryData = telemetryData
         )
     }
 
@@ -508,8 +591,7 @@ class MenuController(
 
         // Direct R2 digital press
         if (code == KeyEvent.KEYCODE_BUTTON_R2 && first) {
-            actions.playPause()
-            updateOverlay()
+            triggerMediaAction { actions.playPause() }
             return true
         }
 
@@ -571,9 +653,9 @@ class MenuController(
 
         if (focusTarget == FocusTarget.MEDIA_CARD) {
             when (code) {
-                KeyEvent.KEYCODE_BUTTON_L1 -> if (first) { actions.previousTrack(); updateOverlay() }
-                KeyEvent.KEYCODE_BUTTON_R1 -> if (first) { actions.nextTrack(); updateOverlay() }
-                KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> if (first) { actions.playPause(); updateOverlay() }
+                KeyEvent.KEYCODE_BUTTON_L1 -> if (first) triggerMediaAction { actions.previousTrack() }
+                KeyEvent.KEYCODE_BUTTON_R1 -> if (first) triggerMediaAction { actions.nextTrack() }
+                KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> if (first) triggerMediaAction { actions.playPause() }
                 KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BACK -> if (first) { focusTarget = FocusTarget.SIDE_PANEL; updateOverlay() }
             }
             return true
@@ -681,7 +763,7 @@ class MenuController(
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT -> current?.onLeft?.invoke()
                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        if (current?.tag == TAG_SUB_APPS && subListItems.isNotEmpty()) {
+                        if ((current?.tag == TAG_SUB_APPS || current?.tag == TAG_SUB_MINIPAD) && subListItems.isNotEmpty()) {
                             focusArea = FocusArea.SUB_LIST
                             subListSelected = 0
                             updateOverlay()
@@ -691,7 +773,7 @@ class MenuController(
                     }
                     KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                         if (first) {
-                            if (current?.tag == TAG_SUB_APPS) {
+                            if (current?.tag == TAG_SUB_APPS || current?.tag == TAG_SUB_MINIPAD) {
                                 focusArea = FocusArea.SUB_LIST
                                 subListSelected = 0
                                 updateOverlay()

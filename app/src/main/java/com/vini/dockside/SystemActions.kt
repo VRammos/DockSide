@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.app.ActivityManager
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Path
@@ -20,6 +21,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
+import java.io.File
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
@@ -38,8 +40,25 @@ class SystemActions(private val service: AccessibilityService) {
     private val notificationManager: NotificationManager = service.getSystemService(NotificationManager::class.java)
     private val wifiManager: WifiManager? = service.applicationContext.getSystemService(WifiManager::class.java)
 
+    private val PERF_LABELS = listOf("Padrão", "Desempenho", "Alto Desempenho")
+
     @Volatile
     private var shell: PrivilegedShell? = null
+
+    @Volatile
+    var onMediaStateChanged: (() -> Unit)? = null
+
+    private var activeController: MediaController? = null
+
+    private val mediaCallback = object : MediaController.Callback() {
+        override fun onMetadataChanged(metadata: MediaMetadata?) {
+            main.post { onMediaStateChanged?.invoke() }
+        }
+
+        override fun onPlaybackStateChanged(state: PlaybackState?) {
+            main.post { onMediaStateChanged?.invoke() }
+        }
+    }
 
     private fun shell(): PrivilegedShell = shell ?: Shells.pick().also { shell = it }
 
@@ -48,12 +67,8 @@ class SystemActions(private val service: AccessibilityService) {
     fun closeApp(pkg: String) {
         if (!packageRegex.matches(pkg)) return
         io.execute {
-            if (ShizukuHelper.runCommand("am force-stop $pkg")) {
-                KeyLog.note("force-stop via Shizuku: $pkg")
-                return@execute
-            }
             val sh = shell()
-            if (sh.available() && sh.run("am force-stop $pkg")) {
+            if (sh.run("am force-stop $pkg")) {
                 KeyLog.note("force-stop via ${sh.label}: $pkg")
                 return@execute
             }
@@ -92,9 +107,8 @@ class SystemActions(private val service: AccessibilityService) {
 
     fun sleep() {
         io.execute {
-            if (ShizukuHelper.runCommand("input keyevent KEYCODE_SLEEP")) return@execute
             val sh = shell()
-            if (sh.available() && sh.run("input keyevent KEYCODE_SLEEP")) return@execute
+            if (sh.run("input keyevent KEYCODE_SLEEP")) return@execute
             main.post {
                 if (Build.VERSION.SDK_INT >= 28) {
                     service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
@@ -105,12 +119,8 @@ class SystemActions(private val service: AccessibilityService) {
 
     fun reboot() {
         io.execute {
-            if (ShizukuHelper.runCommand("svc power reboot")) {
-                KeyLog.note("reboot via Shizuku")
-                return@execute
-            }
             val sh = shell()
-            if (sh.available() && sh.run("reboot")) {
+            if (sh.run("svc power reboot") || sh.run("reboot")) {
                 KeyLog.note("reboot via ${sh.label}")
                 return@execute
             }
@@ -122,12 +132,8 @@ class SystemActions(private val service: AccessibilityService) {
 
     fun shutdown() {
         io.execute {
-            if (ShizukuHelper.runCommand("svc power shutdown")) {
-                KeyLog.note("desligar via Shizuku")
-                return@execute
-            }
             val sh = shell()
-            if (sh.available() && (sh.run("svc power shutdown") || sh.run("reboot -p"))) {
+            if (sh.run("svc power shutdown") || sh.run("reboot -p")) {
                 KeyLog.note("desligar via ${sh.label}")
                 return@execute
             }
@@ -142,14 +148,16 @@ class SystemActions(private val service: AccessibilityService) {
 
     fun isWifiEnabled(): Boolean = wifiManager?.isWifiEnabled ?: false
 
-    fun toggleWifi() {
+    fun toggleWifi(onUnprivileged: () -> Unit = {}) {
         val target = !isWifiEnabled()
         io.execute {
-            if (ShizukuHelper.runCommand("svc wifi ${if (target) "enable" else "disable"}")) {
-                KeyLog.note("wifi via Shizuku: $target")
+            val sh = shell()
+            if (sh.run("svc wifi ${if (target) "enable" else "disable"}")) {
+                KeyLog.note("wifi via shell: $target")
                 return@execute
             }
             main.post {
+                onUnprivileged()
                 try {
                     if (Build.VERSION.SDK_INT >= 29) {
                         val panelIntent = Intent(Settings.Panel.ACTION_WIFI).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -162,6 +170,16 @@ class SystemActions(private val service: AccessibilityService) {
                     KeyLog.note("erro ao abrir config wifi: ${e.message}")
                 }
             }
+        }
+    }
+
+    fun isBluetoothEnabled(): Boolean {
+        return try {
+            val adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter()
+            if (adapter != null) adapter.isEnabled
+            else Settings.Global.getInt(service.contentResolver, Settings.Global.BLUETOOTH_ON, 0) == 1
+        } catch (_: Throwable) {
+            Settings.Global.getInt(service.contentResolver, Settings.Global.BLUETOOTH_ON, 0) == 1
         }
     }
 
@@ -233,11 +251,36 @@ class SystemActions(private val service: AccessibilityService) {
     fun previousTrack() = sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
     fun nextTrack() = sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
 
+    fun isNotificationListenerGranted(): Boolean {
+        val pkg = service.packageName
+        val flat = Settings.Secure.getString(service.contentResolver, "enabled_notification_listeners") ?: ""
+        return flat.contains(pkg)
+    }
+
+    fun openNotificationListenerSettings() {
+        try {
+            val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            service.startActivity(intent)
+        } catch (e: Exception) {
+            KeyLog.note("erro ao abrir notification listener settings: ${e.message}")
+        }
+    }
+
     fun currentMediaTrack(): MediaTrackInfo {
         try {
             val mm = service.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
-            val controllers = mm?.getActiveSessions(null) ?: emptyList<MediaController>()
-            val controller = controllers.firstOrNull() ?: return MediaTrackInfo(null, null, audio.isMusicActive)
+            val cn = ComponentName(service, DocksideMediaListener::class.java)
+            val controllers = mm?.getActiveSessions(cn) ?: emptyList<MediaController>()
+            val controller = controllers.firstOrNull()
+
+            if (controller != activeController) {
+                activeController?.unregisterCallback(mediaCallback)
+                activeController = controller
+                controller?.registerCallback(mediaCallback)
+            }
+
+            if (controller == null) return MediaTrackInfo(null, null, audio.isMusicActive)
+
             val metadata = controller.metadata
             val state = controller.playbackState
             val title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
@@ -275,35 +318,114 @@ class SystemActions(private val service: AccessibilityService) {
         notificationManager.setInterruptionFilter(targetFilter)
     }
 
-    // ---- Hardware Thor (Bypass Charging, Tela Interna, Perfil, Fan) ----
+    // ---- Hardware Thor (Bypass Charging, Limite 80%, Tela Interna, Perfil, Fan) ----
 
     fun setDirectPower(enabled: Boolean) {
         val valStr = if (enabled) "1" else "0"
         io.execute {
-            ShizukuHelper.runCommand("settings put system charging_bypass $valStr") ||
-                shell().run("settings put system charging_bypass $valStr")
+            shell().run("settings put system charging_bypass $valStr") ||
+                shell().run("echo $valStr > /sys/class/power_supply/battery/charging_enabled")
+        }
+    }
+
+    fun setChargeLimit80(enabled: Boolean) {
+        val valStr = if (enabled) "1" else "0"
+        io.execute {
+            shell().run("settings put system charge_limit_80 $valStr") ||
+                shell().run("echo ${if (enabled) 80 else 100} > /sys/class/power_supply/battery/charge_control_limit_max")
         }
     }
 
     fun setInternalScreenOff(off: Boolean) {
         val valStr = if (off) "0" else "255"
         io.execute {
-            ShizukuHelper.runCommand("settings put system screen_brightness $valStr") ||
-                shell().run("settings put system screen_brightness $valStr")
+            shell().run("settings put system screen_brightness $valStr")
         }
     }
 
     fun setPerformanceProfile(mode: Int) {
+        val targetMode = mode.coerceIn(0, 2)
         io.execute {
-            ShizukuHelper.runCommand("settings put system performance_mode $mode") ||
-                shell().run("settings put system performance_mode $mode")
+            val sh = shell()
+
+            val sp = service.getSharedPreferences("dockside", Context.MODE_PRIVATE)
+            val currentFan = sp.getInt("fan_mode", 2)
+            if (targetMode == 2 && currentFan == 0) {
+                setFanMode(2)
+                sp.edit().putInt("fan_mode", 2).apply()
+                KeyLog.note("[perf] Regra de segurança: cooler ajustado para Inteligente ao ativar Alto Desempenho")
+            }
+
+            sh.run("settings put system performance_mode $targetMode")
+            sh.run("settings put system ayn_performance_mode $targetMode")
+            sh.run("setprop sys.performance.mode $targetMode")
+            sh.run("am broadcast -a com.ayn.system.PERFORMANCE_MODE_CHANGED --ei mode $targetMode")
+            sh.run("am broadcast -a com.ayn.setting.PERFORMANCE_CHANGED --ei mode $targetMode")
+
+            val readBackMode = getPerformanceProfile()
+            val match = (readBackMode == targetMode)
+            val label = PERF_LABELS.getOrNull(targetMode) ?: "Desconhecido"
+            KeyLog.note("[perf] setPerformanceProfile target=$targetMode readBack=$readBackMode match=$match label=$label")
+
+            if (!match && readBackMode in 0..2) {
+                sp.edit().putInt("perf_mode", readBackMode).apply()
+            }
+        }
+    }
+
+    fun getPerformanceProfile(): Int {
+        return try {
+            val proc = Runtime.getRuntime().exec(arrayOf("sh", "-c", "settings get system performance_mode"))
+            val text = proc.inputStream.bufferedReader().use { it.readText() }.trim()
+            val modeVal = text.toIntOrNull() ?: -1
+            if (modeVal in 0..2) modeVal else -1
+        } catch (_: Throwable) {
+            -1
         }
     }
 
     fun setFanMode(mode: Int) {
         io.execute {
-            ShizukuHelper.runCommand("settings put system fan_mode $mode") ||
-                shell().run("settings put system fan_mode $mode")
+            shell().run("settings put system fan_mode $mode")
+        }
+    }
+
+    fun setXboxOnlyP1(enabled: Boolean) {
+        io.execute {
+            val valStr = if (enabled) "1" else "0"
+            shell().run("settings put system disable_internal_gamepad $valStr")
+        }
+    }
+
+    fun readSocTemperature(): Float {
+        try {
+            val dir = File("/sys/class/thermal")
+            val zones = dir.listFiles { _, name -> name.startsWith("thermal_zone") } ?: return 0f
+            var sum = 0f
+            var count = 0
+            for (z in zones) {
+                val typeFile = File(z, "type")
+                if (!typeFile.exists()) continue
+                val type = typeFile.readText().trim().lowercase()
+                if (type.contains("cpu") || type.contains("soc") || type.contains("tsens") || type.contains("ap")) {
+                    val tempFile = File(z, "temp")
+                    if (!tempFile.exists()) continue
+                    val raw = tempFile.readText().trim().toFloatOrNull() ?: continue
+                    val temp = if (raw > 1000f) raw / 1000f else raw
+                    if (temp in 20f..110f) {
+                        sum += temp
+                        count++
+                    }
+                }
+            }
+            if (count > 0) return sum / count
+        } catch (_: Throwable) {}
+        return 0f
+    }
+
+    fun injectPcKeyCommand(cmd: String) {
+        io.execute {
+            shell().run(cmd)
         }
     }
 

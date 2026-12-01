@@ -1,17 +1,22 @@
 package com.vini.dockside
 
 import android.accessibilityservice.AccessibilityService
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.view.Display
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import java.util.Locale
+import java.util.concurrent.Executors
 
 class DocksideService : AccessibilityService(), MenuController.Host {
     private lateinit var prefs: Prefs
@@ -19,10 +24,21 @@ class DocksideService : AccessibilityService(), MenuController.Host {
     private lateinit var menu: MenuController
     private lateinit var actions: SystemActions
     private val main = Handler(Looper.getMainLooper())
+    private val io = Executors.newSingleThreadExecutor()
 
     private var lastApp: String? = null
     private var appStartTime: Long = System.currentTimeMillis()
     private val ignoredPackages = setOf("com.android.systemui")
+
+    private var overtempCounter = 0
+
+    private val backgroundMonitor = object : Runnable {
+        override fun run() {
+            checkThermalProtection()
+            checkXboxP1Isolation()
+            main.postDelayed(this, 4000L)
+        }
+    }
 
     override fun onServiceConnected() {
         prefs = Prefs(this)
@@ -30,10 +46,73 @@ class DocksideService : AccessibilityService(), MenuController.Host {
         actions = SystemActions(this)
         menu = MenuController(MenuOverlay(this), actions, prefs, this)
         detector.start(main)
+
+        startForegroundServiceIfNeeded()
+        applyOomAndDozeProtection()
+
+        main.post(backgroundMonitor)
         KeyLog.note("serviço conectado")
     }
 
+    private fun startForegroundServiceIfNeeded() {
+        try {
+            val channelId = "dockside_service_channel"
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= 26) {
+                val channel = NotificationChannel(
+                    channelId,
+                    "Dockside Service",
+                    NotificationManager.IMPORTANCE_MIN
+                ).apply {
+                    description = "Dockside ativo em segundo plano"
+                    setShowBadge(false)
+                }
+                nm.createNotificationChannel(channel)
+            }
+
+            val notification = if (Build.VERSION.SDK_INT >= 26) {
+                android.app.Notification.Builder(this, channelId)
+                    .setContentTitle("Dockside")
+                    .setContentText("Dockside ativo em segundo plano")
+                    .setSmallIcon(android.R.drawable.ic_menu_compass)
+                    .setOngoing(true)
+                    .build()
+            } else {
+                @Suppress("DEPRECATION")
+                android.app.Notification.Builder(this)
+                    .setContentTitle("Dockside")
+                    .setContentText("Dockside ativo em segundo plano")
+                    .setSmallIcon(android.R.drawable.ic_menu_compass)
+                    .setOngoing(true)
+                    .build()
+            }
+
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(1001, notification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(1001, notification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST)
+            } else {
+                startForeground(1001, notification)
+            }
+            KeyLog.note("[oom] Foreground Service iniciado com sucesso (channel=$channelId)")
+        } catch (e: Exception) {
+            KeyLog.note("[oom] erro ao iniciar Foreground Service: ${e.message}")
+        }
+    }
+
+    private fun applyOomAndDozeProtection() {
+        val pid = Process.myPid()
+        val pkg = packageName
+        io.execute {
+            val sh = Shells.pick()
+            val wOk = sh.run("dumpsys deviceidle whitelist +$pkg")
+            val oomOk = sh.run("echo -1000 > /proc/$pid/oom_score_adj") || sh.run("echo -500 > /proc/$pid/oom_score_adj")
+            KeyLog.note("[oom] Proteção OOM/Doze aplicada para pid=$pid: whitelist=${if (wOk) "ok" else "falhou"} oom_score_adj=${if (oomOk) "ok" else "falhou"}")
+        }
+    }
+
     override fun onUnbind(intent: Intent?): Boolean {
+        main.removeCallbacks(backgroundMonitor)
         if (::menu.isInitialized) menu.close()
         if (::detector.isInitialized) detector.stop()
         return super.onUnbind(intent)
@@ -100,21 +179,69 @@ class DocksideService : AccessibilityService(), MenuController.Host {
         val docked = detector.isDocked()
         val ext = detector.externalDisplay()
         KeyLog.note("[win] onDockChanged: mode=${prefs.dockMode} docked=$docked extDisp=#${ext?.displayId ?: -1} \"${ext?.name ?: "null"}\"")
-        if (!docked) {
+        if (docked) {
+            applyOomAndDozeProtection()
+        } else {
             menu.close()
             if (prefs.internalScreenOff) {
                 prefs.internalScreenOff = false
                 actions.setInternalScreenOff(false)
                 KeyLog.note("regra de seguranca: tela interna ligada ao desconectar dock")
             }
+            if (prefs.xboxOnlyP1) {
+                prefs.xboxOnlyP1 = false
+                actions.setXboxOnlyP1(false)
+                KeyLog.note("regra de seguranca P1: controle embutido reativado ao desconectar dock")
+            }
         }
+    }
+
+    private fun checkThermalProtection() {
+        if (!prefs.thermalProtection) {
+            overtempCounter = 0
+            return
+        }
+        val temp = actions.readSocTemperature()
+        if (temp >= 85f) {
+            overtempCounter++
+            if (overtempCounter >= 2) {
+                overtempCounter = 0
+                if (prefs.fanMode != 3) {
+                    prefs.fanMode = 3
+                    actions.setFanMode(3)
+                }
+                prefs.fanLockedUntil = System.currentTimeMillis() + 120_000L
+                KeyLog.note("PROTECAO TERMICA ATIVADA: SoC $temp°C -> Cooler Esporte (bloqueado 2 min)")
+            }
+        } else {
+            overtempCounter = 0
+        }
+    }
+
+    private fun checkXboxP1Isolation() {
+        if (!prefs.xboxOnlyP1) return
+        val hasXbox = hasXboxControllerConnected()
+        if (!detector.isDocked() || !hasXbox) {
+            prefs.xboxOnlyP1 = false
+            actions.setXboxOnlyP1(false)
+            KeyLog.note("regra de seguranca P1: controle embutido reativado (docked=${detector.isDocked()}, xbox=$hasXbox)")
+        }
+    }
+
+    private fun hasXboxControllerConnected(): Boolean {
+        for (id in InputDevice.getDeviceIds()) {
+            val dev = InputDevice.getDevice(id) ?: continue
+            if (GamepadFilter.acceptDevice(dev, false)) return true
+        }
+        return false
     }
 
     // ---- MenuController.Host ----
 
     override val context: Context get() = this
 
-    override fun externalDisplay(): Display? = detector.externalDisplay()
+    override fun externalDisplay(): Display? =
+        getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
 
     override fun acceptsDevice(device: InputDevice?): Boolean =
         GamepadFilter.acceptDevice(device, prefs.anyGamepad)
@@ -133,8 +260,8 @@ class DocksideService : AccessibilityService(), MenuController.Host {
     }
 
     override fun foregroundPackage(): String? {
-        val displayId = detector.externalDisplay()?.displayId
-        if (displayId != null && Build.VERSION.SDK_INT >= 30) {
+        val displayId = Display.DEFAULT_DISPLAY
+        if (Build.VERSION.SDK_INT >= 30) {
             val windows = windowsOnAllDisplays.get(displayId)
             val pkg = windows
                 ?.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }

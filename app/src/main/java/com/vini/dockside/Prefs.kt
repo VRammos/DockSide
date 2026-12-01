@@ -42,6 +42,10 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("bypass_charging", false)
         set(v) = sp.edit().putBoolean("bypass_charging", v).apply()
 
+    var chargeLimit80: Boolean
+        get() = sp.getBoolean("charge_limit_80", false)
+        set(v) = sp.edit().putBoolean("charge_limit_80", v).apply()
+
     var internalScreenOff: Boolean
         get() = sp.getBoolean("internal_screen_off", false)
         set(v) = sp.edit().putBoolean("internal_screen_off", v).apply()
@@ -53,6 +57,22 @@ class Prefs(context: Context) {
     var fanMode: Int
         get() = sp.getInt("fan_mode", 2) // 0: Off, 1: Quiet, 2: Smart, 3: Sport, 4: Custom
         set(v) = sp.edit().putInt("fan_mode", v).apply()
+
+    var thermalProtection: Boolean
+        get() = sp.getBoolean("thermal_protection", true)
+        set(v) = sp.edit().putBoolean("thermal_protection", v).apply()
+
+    var fanLockedUntil: Long
+        get() = sp.getLong("fan_locked_until", 0L)
+        set(v) = sp.edit().putLong("fan_locked_until", v).apply()
+
+    var xboxOnlyP1: Boolean
+        get() = sp.getBoolean("xbox_only_p1", false)
+        set(v) = sp.edit().putBoolean("xbox_only_p1", v).apply()
+
+    var telemetryHud: Boolean
+        get() = sp.getBoolean("telemetry_hud", false)
+        set(v) = sp.edit().putBoolean("telemetry_hud", v).apply()
 
     fun getAutoProfile(pkg: String): String? = sp.getString("auto_profile_$pkg", null)
 

@@ -62,6 +62,16 @@ data class ModalDialogData(
     val selectedIndex: Int
 )
 
+data class TelemetryData(
+    val socTemp: Float,
+    val fanName: String,
+    val thorBattery: Int?,
+    val isCharging: Boolean,
+    val bypass: Boolean,
+    val limit80: Boolean,
+    val padBattery: Int?
+)
+
 private fun Context.dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
 private class RowViews(
@@ -81,7 +91,7 @@ private class TileViews(
 
 /**
  * Janela de overlay (TYPE_ACCESSIBILITY_OVERLAY) na tela externa.
- * Steam Big Picture side-panel + Glassmorphism UI + Sub-List + Media Card + Modais.
+ * Steam Big Picture side-panel + Glassmorphism UI + Sub-List + Media Card + Modais + Telemetria.
  */
 class MenuOverlay(private val service: AccessibilityService) {
     private val ui = Handler(Looper.getMainLooper())
@@ -114,10 +124,16 @@ class MenuOverlay(private val service: AccessibilityService) {
     private var mediaSessionTimeTv: TextView? = null
     private var mediaTrackTitleTv: TextView? = null
     private var mediaTrackArtistTv: TextView? = null
+    private var mediaPlayBtnTv: TextView? = null
+
+    // Telemetry HUD (Bottom-Right)
+    private var telemetryFrame: LinearLayout? = null
+    private var telemetryTv: TextView? = null
 
     // Centered Modal Dialog
     private var modalOverlay: FrameLayout? = null
     private var modalTitleTv: TextView? = null
+    private var modalScrollView: ScrollView? = null
     private var modalBox: LinearLayout? = null
     private val modalRows = mutableListOf<RowViews>()
 
@@ -158,17 +174,17 @@ class MenuOverlay(private val service: AccessibilityService) {
 
         val clock = TextView(ctx).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setTypeface(typeface, Typeface.BOLD)
         }
         val thor = TextView(ctx).apply {
             setTextColor(0xFFB0B5BA.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             visibility = View.GONE
         }
         val pad = TextView(ctx).apply {
             setTextColor(0xFFB0B5BA.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             visibility = View.GONE
         }
         val statusBox = LinearLayout(ctx).apply {
@@ -182,7 +198,7 @@ class MenuOverlay(private val service: AccessibilityService) {
         val titleTv = TextView(ctx).apply {
             text = "Dockside"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             setTypeface(typeface, Typeface.BOLD)
         }
         val header = LinearLayout(ctx).apply {
@@ -213,16 +229,16 @@ class MenuOverlay(private val service: AccessibilityService) {
             setPadding(ctx.dp(4), ctx.dp(4), ctx.dp(4), ctx.dp(4))
             background = GradientDrawable().apply {
                 setColor(0x18FFFFFF)
-                cornerRadius = ctx.dp(12).toFloat()
+                cornerRadius = ctx.dp(10).toFloat()
             }
             visibility = View.GONE
         }
 
         val heading = TextView(ctx).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             setTypeface(typeface, Typeface.BOLD)
-            setPadding(0, ctx.dp(10), 0, ctx.dp(4))
+            setPadding(0, ctx.dp(8), 0, ctx.dp(4))
             visibility = View.GONE
         }
 
@@ -236,19 +252,12 @@ class MenuOverlay(private val service: AccessibilityService) {
             )
         }
 
-        val hint = TextView(ctx).apply {
-            text = "Cima/Baixo navegar  |  A confirmar\nLB/RB abas  |  Y Mídia  |  R2 Play/Pause  |  B voltar"
-            setTextColor(0x80FFFFFF.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setLineSpacing(ctx.dp(2).toFloat(), 1f)
-        }
-
-        val panelWidth = (metrics.widthPixels * 0.23f).toInt().coerceIn(ctx.dp(300), ctx.dp(380))
+        val panelWidth = (metrics.widthPixels * 0.21f).toInt().coerceIn(ctx.dp(280), ctx.dp(340))
         val panelBgColor = 0xCC0F141E.toInt()
 
         val panelContent = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(ctx.dp(18), ctx.dp(18), ctx.dp(18), ctx.dp(16))
+            setPadding(ctx.dp(14), ctx.dp(14), ctx.dp(14), ctx.dp(14))
             background = GradientDrawable().apply {
                 setColor(panelBgColor)
             }
@@ -256,8 +265,8 @@ class MenuOverlay(private val service: AccessibilityService) {
             addView(
                 divider1,
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ctx.dp(1)).apply {
-                    topMargin = ctx.dp(10)
-                    bottomMargin = ctx.dp(10)
+                    topMargin = ctx.dp(8)
+                    bottomMargin = ctx.dp(8)
                 }
             )
             addView(
@@ -267,14 +276,14 @@ class MenuOverlay(private val service: AccessibilityService) {
             addView(
                 divider2,
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ctx.dp(1)).apply {
-                    topMargin = ctx.dp(10)
-                    bottomMargin = ctx.dp(10)
+                    topMargin = ctx.dp(8)
+                    bottomMargin = ctx.dp(8)
                 }
             )
             addView(
                 tabs,
                 LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ctx.dp(38)
+                    ViewGroup.LayoutParams.MATCH_PARENT, ctx.dp(36)
                 )
             )
             addView(heading)
@@ -283,11 +292,9 @@ class MenuOverlay(private val service: AccessibilityService) {
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
                 ).apply {
-                    topMargin = ctx.dp(10)
-                    bottomMargin = ctx.dp(10)
+                    topMargin = ctx.dp(8)
                 }
             )
-            addView(hint)
         }
 
         val borderRight = View(ctx).apply { setBackgroundColor(0x28FFFFFF) }
@@ -309,7 +316,7 @@ class MenuOverlay(private val service: AccessibilityService) {
         val sHeaderTv = TextView(ctx).apply {
             text = "Apps Rápidos"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setTypeface(typeface, Typeface.BOLD)
         }
         val sDiv = View(ctx).apply { setBackgroundColor(0x1AFFFFFF) }
@@ -322,16 +329,16 @@ class MenuOverlay(private val service: AccessibilityService) {
 
         val subPanelCard = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(ctx.dp(16), ctx.dp(14), ctx.dp(16), ctx.dp(14))
+            setPadding(ctx.dp(14), ctx.dp(12), ctx.dp(14), ctx.dp(12))
             background = GradientDrawable().apply {
                 setColor(panelBgColor)
                 setStroke(ctx.dp(1), 0x4DFFFFFF)
-                cornerRadius = ctx.dp(14).toFloat()
+                cornerRadius = ctx.dp(12).toFloat()
             }
             addView(sHeaderTv)
             addView(sDiv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ctx.dp(1)).apply {
-                topMargin = ctx.dp(8)
-                bottomMargin = ctx.dp(8)
+                topMargin = ctx.dp(6)
+                bottomMargin = ctx.dp(6)
             })
             addView(sScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
@@ -344,12 +351,12 @@ class MenuOverlay(private val service: AccessibilityService) {
         // Floating "Now Playing" Media Card (Top-Right)
         val mAppTv = TextView(ctx).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setTypeface(typeface, Typeface.BOLD)
         }
         val mTimerTv = TextView(ctx).apply {
             setTextColor(0xFF5CC8FF.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             setTypeface(typeface, Typeface.BOLD)
             background = GradientDrawable().apply {
                 setColor(0x265CC8FF.toInt())
@@ -368,48 +375,116 @@ class MenuOverlay(private val service: AccessibilityService) {
 
         val mTitleTv = TextView(ctx).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTypeface(typeface, Typeface.BOLD)
         }
         val mArtistTv = TextView(ctx).apply {
             setTextColor(0xFFB0B5BA.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
         }
-        val mHintTv = TextView(ctx).apply {
-            text = "[LB] Ant  ·  [R2] Play  ·  [RB] Prox  ·  [Y] Foco"
-            setTextColor(0x80FFFFFF.toInt())
+
+        val mControlsBox = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val prevBtnTv = TextView(ctx).apply {
+            text = "[LB] ◄◄"
+            setTextColor(0xFFB0B5BA.toInt())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTypeface(typeface, Typeface.BOLD)
+            background = GradientDrawable().apply {
+                setColor(0x1AFFFFFF)
+                cornerRadius = ctx.dp(6).toFloat()
+            }
+            setPadding(ctx.dp(6), ctx.dp(3), ctx.dp(6), ctx.dp(3))
         }
+
+        val playBtnTv = TextView(ctx).apply {
+            text = "[A/R2] ▶"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTypeface(typeface, Typeface.BOLD)
+            background = GradientDrawable().apply {
+                setColor(0x33FFFFFF)
+                cornerRadius = ctx.dp(6).toFloat()
+            }
+            setPadding(ctx.dp(8), ctx.dp(3), ctx.dp(8), ctx.dp(3))
+        }
+
+        val nextBtnTv = TextView(ctx).apply {
+            text = "[RB] ►►"
+            setTextColor(0xFFB0B5BA.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTypeface(typeface, Typeface.BOLD)
+            background = GradientDrawable().apply {
+                setColor(0x1AFFFFFF)
+                cornerRadius = ctx.dp(6).toFloat()
+            }
+            setPadding(ctx.dp(6), ctx.dp(3), ctx.dp(6), ctx.dp(3))
+        }
+
+        mControlsBox.addView(prevBtnTv)
+        mControlsBox.addView(playBtnTv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = ctx.dp(6)
+            rightMargin = ctx.dp(6)
+        })
+        mControlsBox.addView(nextBtnTv)
 
         val mediaCard = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(ctx.dp(16), ctx.dp(14), ctx.dp(16), ctx.dp(14))
+            setPadding(ctx.dp(14), ctx.dp(12), ctx.dp(14), ctx.dp(12))
             background = GradientDrawable().apply {
-                setColor(panelBgColor)
-                setStroke(ctx.dp(1), 0x28FFFFFF)
+                setColor(0xE00F141E.toInt())
+                setStroke(ctx.dp(1), 0x45FFFFFF)
                 cornerRadius = ctx.dp(14).toFloat()
+            }
+            if (Build.VERSION.SDK_INT >= 21) {
+                elevation = ctx.dp(6).toFloat()
             }
             addView(mHeader)
             addView(
                 mDiv,
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ctx.dp(1)).apply {
-                    topMargin = ctx.dp(10)
-                    bottomMargin = ctx.dp(10)
+                    topMargin = ctx.dp(8)
+                    bottomMargin = ctx.dp(8)
                 }
             )
             addView(mTitleTv)
             addView(mArtistTv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = ctx.dp(2)
             })
-            addView(mHintTv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = ctx.dp(10)
+            addView(mControlsBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ctx.dp(8)
             })
+        }
+
+        // Telemetry HUD Pill (Bottom-Right)
+        val telemTextTv = TextView(ctx).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        val telemBox = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(ctx.dp(12), ctx.dp(8), ctx.dp(12), ctx.dp(8))
+            background = GradientDrawable().apply {
+                setColor(0xE00F141E.toInt())
+                setStroke(ctx.dp(1), 0x45FFFFFF)
+                cornerRadius = ctx.dp(12).toFloat()
+            }
+            if (Build.VERSION.SDK_INT >= 21) {
+                elevation = ctx.dp(6).toFloat()
+            }
+            visibility = View.GONE
+            addView(telemTextTv)
         }
 
         // Centered Modal Dialog (Power, App Picker, Confirmation)
         val mDlgTitle = TextView(ctx).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER_HORIZONTAL
         }
@@ -422,14 +497,14 @@ class MenuOverlay(private val service: AccessibilityService) {
 
         val modalCard = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(ctx.dp(24), ctx.dp(20), ctx.dp(24), ctx.dp(20))
+            setPadding(ctx.dp(20), ctx.dp(18), ctx.dp(20), ctx.dp(18))
             background = GradientDrawable().apply {
                 setColor(0xF014181F.toInt())
                 setStroke(ctx.dp(1), 0x4DFFFFFF)
                 cornerRadius = ctx.dp(16).toFloat()
             }
             addView(mDlgTitle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = ctx.dp(16)
+                bottomMargin = ctx.dp(14)
             })
             addView(mDlgScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         }
@@ -439,7 +514,7 @@ class MenuOverlay(private val service: AccessibilityService) {
             visibility = View.GONE
             addView(
                 modalCard,
-                FrameLayout.LayoutParams(ctx.dp(420), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+                FrameLayout.LayoutParams(ctx.dp(400), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
             )
         }
 
@@ -477,19 +552,28 @@ class MenuOverlay(private val service: AccessibilityService) {
             addView(
                 subPanelLayout,
                 FrameLayout.LayoutParams(
-                    ctx.dp(240), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.START or Gravity.TOP
+                    ctx.dp(220), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.START or Gravity.TOP
                 ).apply {
                     leftMargin = panelWidth + ctx.dp(8)
-                    topMargin = ctx.dp(110)
+                    topMargin = ctx.dp(90)
                 }
             )
             addView(
                 mediaCard,
                 FrameLayout.LayoutParams(
-                    ctx.dp(280), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.TOP
+                    ctx.dp(260), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.TOP
                 ).apply {
-                    topMargin = ctx.dp(20)
-                    rightMargin = ctx.dp(20)
+                    topMargin = ctx.dp(18)
+                    rightMargin = ctx.dp(18)
+                }
+            )
+            addView(
+                telemBox,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.BOTTOM
+                ).apply {
+                    bottomMargin = ctx.dp(18)
+                    rightMargin = ctx.dp(18)
                 }
             )
             addView(
@@ -551,9 +635,14 @@ class MenuOverlay(private val service: AccessibilityService) {
             mediaSessionTimeTv = mTimerTv
             mediaTrackTitleTv = mTitleTv
             mediaTrackArtistTv = mArtistTv
+            mediaPlayBtnTv = playBtnTv
+
+            telemetryFrame = telemBox
+            telemetryTv = telemTextTv
 
             modalOverlay = modalOverlayFrame
             modalTitleTv = mDlgTitle
+            modalScrollView = mDlgScroll
             modalBox = mDlgBox
 
             cursor = cursorView
@@ -585,7 +674,8 @@ class MenuOverlay(private val service: AccessibilityService) {
         subListSelected: Int?,
         mediaData: MediaCardData?,
         mediaFocused: Boolean,
-        modalData: ModalDialogData?
+        modalData: ModalDialogData?,
+        telemetryData: TelemetryData?
     ) {
         val ctx = root?.context ?: return
 
@@ -604,16 +694,16 @@ class MenuOverlay(private val service: AccessibilityService) {
                     val isFocused = (gridSelected == i)
                     val tile = createTile(ctx, gItem, isFocused)
                     tiles += tile
-                    val lp = LinearLayout.LayoutParams(0, ctx.dp(40), 1f).apply {
-                        leftMargin = if (i % 3 == 0) 0 else ctx.dp(4)
-                        rightMargin = if (i % 3 == 2) 0 else ctx.dp(4)
+                    val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        leftMargin = if (i % 3 == 0) 0 else ctx.dp(3)
+                        rightMargin = if (i % 3 == 2) 0 else ctx.dp(3)
                     }
                     if (i < 3) row0.addView(tile.container, lp) else row1.addView(tile.container, lp)
                 }
 
                 gBox.addView(row0, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
                 gBox.addView(row1, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = ctx.dp(6)
+                    topMargin = ctx.dp(4)
                 })
             } else {
                 gBox.visibility = View.GONE
@@ -633,12 +723,12 @@ class MenuOverlay(private val service: AccessibilityService) {
                     val tv = TextView(ctx).apply {
                         text = label
                         gravity = Gravity.CENTER
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                         setTextColor(if (active) Color.WHITE else 0x99FFFFFF.toInt())
                         setTypeface(typeface, if (active) Typeface.BOLD else Typeface.NORMAL)
                         background = if (active) GradientDrawable().apply {
                             setColor(0x33FFFFFF)
-                            cornerRadius = ctx.dp(9).toFloat()
+                            cornerRadius = ctx.dp(8).toFloat()
                         } else null
                     }
                     val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
@@ -684,15 +774,34 @@ class MenuOverlay(private val service: AccessibilityService) {
             mediaSessionTimeTv?.text = mediaData.sessionTime
             mediaTrackTitleTv?.text = mediaData.trackTitle ?: "Nenhuma mídia em reprodução"
             mediaTrackArtistTv?.text = mediaData.trackArtist ?: ""
+            mediaPlayBtnTv?.text = if (mediaData.isPlaying) "[A/R2] ❚❚" else "[A/R2] ▶"
 
             mediaCardView?.background = GradientDrawable().apply {
-                setColor(if (mediaFocused) 0x33FFFFFF else 0xCC0F141E.toInt())
-                setStroke(ctx.dp(if (mediaFocused) 2 else 1), if (mediaFocused) 0xFF5CC8FF.toInt() else 0x28FFFFFF)
+                setColor(if (mediaFocused) 0xF0162030.toInt() else 0xE00F141E.toInt())
+                setStroke(ctx.dp(if (mediaFocused) 2 else 1), if (mediaFocused) 0xFF5CC8FF.toInt() else 0x45FFFFFF)
                 cornerRadius = ctx.dp(14).toFloat()
+            }
+            if (Build.VERSION.SDK_INT >= 21) {
+                mediaCardView?.elevation = ctx.dp(6).toFloat()
             }
         }
 
-        // 7. Modal Dialog
+        // 7. Telemetry HUD
+        val tFrame = telemetryFrame
+        val tTv = telemetryTv
+        if (tFrame != null && tTv != null) {
+            if (telemetryData != null) {
+                tFrame.visibility = View.VISIBLE
+                val tempStr = "${telemetryData.socTemp.toInt()}°C"
+                val thorStr = if (telemetryData.thorBattery != null) "Thor ${telemetryData.thorBattery}%" + (if (telemetryData.isCharging) " ⚡" else "") + (if (telemetryData.bypass) " [Bypass]" else if (telemetryData.limit80) " [80%]" else "") else ""
+                val padStr = if (telemetryData.padBattery != null) " · Controle ${telemetryData.padBattery}%" else ""
+                tTv.text = "🌡️ $tempStr  ·  Cooler ${telemetryData.fanName}  ·  $thorStr$padStr"
+            } else {
+                tFrame.visibility = View.GONE
+            }
+        }
+
+        // 8. Modal Dialog
         val mOverlay = modalOverlay
         val mBox = modalBox
         if (mOverlay != null && mBox != null) {
@@ -715,7 +824,9 @@ class MenuOverlay(private val service: AccessibilityService) {
         val tTv = TextView(ctx).apply {
             text = item.title
             gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
             setTextColor(if (focused || item.isActive) Color.WHITE else 0xCCFFFFFF.toInt())
             setTypeface(typeface, if (focused || item.isActive) Typeface.BOLD else Typeface.NORMAL)
         }
@@ -723,7 +834,8 @@ class MenuOverlay(private val service: AccessibilityService) {
         val container = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(ctx.dp(2), ctx.dp(2), ctx.dp(2), ctx.dp(2))
+            setPadding(ctx.dp(3), ctx.dp(4), ctx.dp(3), ctx.dp(4))
+            minimumHeight = ctx.dp(38)
             background = GradientDrawable().apply {
                 val bgCol = when {
                     focused -> 0x33FFFFFF
@@ -754,7 +866,7 @@ class MenuOverlay(private val service: AccessibilityService) {
 
         val label = TextView(ctx).apply {
             text = item.label
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         }
 
         var track: LinearLayout? = null
@@ -765,12 +877,13 @@ class MenuOverlay(private val service: AccessibilityService) {
         val container = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(ctx.dp(8), ctx.dp(8), ctx.dp(12), ctx.dp(8))
+            setPadding(ctx.dp(6), ctx.dp(6), ctx.dp(10), ctx.dp(6))
+            minimumHeight = ctx.dp(38)
 
             addView(
                 accent,
-                LinearLayout.LayoutParams(ctx.dp(4), ctx.dp(18)).apply {
-                    rightMargin = ctx.dp(8)
+                LinearLayout.LayoutParams(ctx.dp(4), ctx.dp(16)).apply {
+                    rightMargin = ctx.dp(6)
                 }
             )
             addView(
@@ -781,7 +894,7 @@ class MenuOverlay(private val service: AccessibilityService) {
 
         if (item.progress != null) {
             val vTv = TextView(ctx).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(0xFF5CC8FF.toInt())
             }
@@ -799,12 +912,12 @@ class MenuOverlay(private val service: AccessibilityService) {
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    rightMargin = ctx.dp(8)
+                    rightMargin = ctx.dp(6)
                 }
             )
             container.addView(
                 t,
-                LinearLayout.LayoutParams(ctx.dp(90), ctx.dp(8))
+                LinearLayout.LayoutParams(ctx.dp(80), ctx.dp(7))
             )
 
             track = t
@@ -816,7 +929,7 @@ class MenuOverlay(private val service: AccessibilityService) {
         box.addView(
             container,
             LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ctx.dp(42)
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
                 bottomMargin = ctx.dp(4)
             }
@@ -832,7 +945,7 @@ class MenuOverlay(private val service: AccessibilityService) {
 
     fun render(items: List<MenuItem>, selected: Int?) {
         val ctx = root?.context ?: return
-        val rowRadius = ctx.dp(10).toFloat()
+        val rowRadius = ctx.dp(8).toFloat()
         val barRadius = ctx.dp(4).toFloat()
 
         rows.forEachIndexed { i, r ->
@@ -894,7 +1007,7 @@ class MenuOverlay(private val service: AccessibilityService) {
 
     private fun renderSubList(options: List<MenuItem>, selected: Int?) {
         val ctx = root?.context ?: return
-        val rowRadius = ctx.dp(10).toFloat()
+        val rowRadius = ctx.dp(8).toFloat()
 
         subRows.forEachIndexed { i, r ->
             val item = options.getOrNull(i) ?: return@forEachIndexed
@@ -916,7 +1029,7 @@ class MenuOverlay(private val service: AccessibilityService) {
 
     private fun renderModal(options: List<MenuItem>, selected: Int) {
         val ctx = root?.context ?: return
-        val rowRadius = ctx.dp(10).toFloat()
+        val rowRadius = ctx.dp(8).toFloat()
 
         modalRows.forEachIndexed { i, r ->
             val item = options.getOrNull(i) ?: return@forEachIndexed
@@ -933,6 +1046,14 @@ class MenuOverlay(private val service: AccessibilityService) {
             } else null
 
             r.accent.visibility = if (focused && item.enabled) View.VISIBLE else View.INVISIBLE
+        }
+
+        if (selected in modalRows.indices) {
+            val selContainer = modalRows[selected].container
+            modalScrollView?.post {
+                val y = selContainer.top
+                modalScrollView?.smoothScrollTo(0, y)
+            }
         }
     }
 
@@ -968,11 +1089,16 @@ class MenuOverlay(private val service: AccessibilityService) {
         sidePanel?.visibility = View.GONE
         subPanelFrame?.visibility = View.GONE
         mediaCardView?.visibility = View.GONE
+        telemetryFrame?.visibility = View.GONE
         cursor?.visibility = View.VISIBLE
 
         val lp = r.layoutParams as? WindowManager.LayoutParams
         if (lp != null) {
-            lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            lp.flags = (lp.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND.inv()) or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            lp.dimAmount = 0f
+            if (Build.VERSION.SDK_INT >= 31) {
+                lp.blurBehindRadius = 0
+            }
             try {
                 manager?.updateViewLayout(r, lp)
             } catch (_: Exception) {}
@@ -1050,8 +1176,12 @@ class MenuOverlay(private val service: AccessibilityService) {
         mediaSessionTimeTv = null
         mediaTrackTitleTv = null
         mediaTrackArtistTv = null
+        mediaPlayBtnTv = null
+        telemetryFrame = null
+        telemetryTv = null
         modalOverlay = null
         modalTitleTv = null
+        modalScrollView = null
         modalBox = null
         cursor = null
         shownDisplay = null

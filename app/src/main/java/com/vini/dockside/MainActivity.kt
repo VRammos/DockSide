@@ -25,6 +25,8 @@ class MainActivity : Activity() {
     private lateinit var logView: TextView
     private lateinit var modeButton: Button
 
+    private var promptedNotificationAccess = false
+
     private val ui = Handler(Looper.getMainLooper())
     private val ticker = object : Runnable {
         override fun run() {
@@ -54,6 +56,9 @@ class MainActivity : Activity() {
             val names = detector.calibrateBuiltIn()
             Toast.makeText(this, "Telas internas: $names", Toast.LENGTH_LONG).show()
             refresh()
+        })
+        column.addView(button("3. Ativar permissão de mídia (Notificações)") {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         })
         modeButton = button("") {
             prefs.dockMode = DockMode.values()[(prefs.dockMode.ordinal + 1) % DockMode.values().size]
@@ -101,6 +106,24 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         ui.post(ticker)
+        if (!promptedNotificationAccess) {
+            promptedNotificationAccess = true
+            checkNotificationAccessPrompt()
+        }
+    }
+
+    private fun checkNotificationAccessPrompt() {
+        val flat = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: ""
+        if (!flat.contains(packageName)) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Acesso a Notificações (Mídia)")
+                .setMessage("Para exibir e controlar músicas/mídia (Spotify, YouTube, etc.) no card flutuante do Dockside, ative o acesso a notificações.")
+                .setPositiveButton("Configurar") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                }
+                .setNegativeButton("Agora não", null)
+                .show()
+        }
     }
 
     override fun onPause() {
@@ -108,7 +131,6 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
-    /** Para comparar: o Guide chega na Activity? (registra só gamepad) */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (GamepadFilter.relevant(event)) KeyLog.add("act", event)
         return super.dispatchKeyEvent(event)
@@ -132,7 +154,7 @@ class MainActivity : Activity() {
         val external = detector.externalDisplay()
         status.text = buildString {
             appendLine("Serviço: ${if (serviceEnabled()) "LIGADO" else "DESLIGADO"}")
-            appendLine("Dock: ${if (external != null) "SIM (${external.name})" else "não"}")
+            appendLine("Dock: ${if (external != null) "SIM (${external.name})" else "null"}")
             appendLine("Telas internas calibradas: ${prefs.builtInDisplays.ifEmpty { setOf("(nenhuma)") }}")
             appendLine("Telas agora:")
             append(detector.describeDisplays())
