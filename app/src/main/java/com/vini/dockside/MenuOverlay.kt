@@ -1094,10 +1094,12 @@ class MenuOverlay(private val service: AccessibilityService) {
 
         val lp = r.layoutParams as? WindowManager.LayoutParams
         if (lp != null) {
-            lp.flags = (lp.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND.inv()) or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            lp.flags = (lp.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND.inv() and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()) or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
             lp.dimAmount = 0f
             if (Build.VERSION.SDK_INT >= 31) {
-                lp.blurBehindRadius = 0
+                try {
+                    lp.setBlurBehindRadius(0)
+                } catch (_: Throwable) {}
             }
             try {
                 manager?.updateViewLayout(r, lp)

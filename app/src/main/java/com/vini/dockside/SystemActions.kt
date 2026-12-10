@@ -219,9 +219,17 @@ class SystemActions(private val service: AccessibilityService) {
     fun isMuted(): Boolean = audio.isStreamMute(AudioManager.STREAM_MUSIC)
 
     fun adjustVolume(direction: Int) {
-        val base = volumePercent()
-        val target = if (direction > 0) (base / 5 + 1) * 5 else ((base + 4) / 5 - 1) * 5
-        setVolumePercent(target)
+        try {
+            val flag = AudioManager.FLAG_SHOW_UI
+            if (direction > 0) {
+                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, flag)
+            } else {
+                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, flag)
+            }
+            shownPercent = volumePercent()
+        } catch (e: Exception) {
+            KeyLog.note("adjustVolume error: ${e.message}")
+        }
     }
 
     fun setVolumePercent(percent: Int) {
@@ -230,7 +238,7 @@ class SystemActions(private val service: AccessibilityService) {
             if (audio.isStreamMute(AudioManager.STREAM_MUSIC)) {
                 audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
             }
-            audio.setStreamVolume(AudioManager.STREAM_MUSIC, percentToIndex(target), 0)
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, percentToIndex(target), AudioManager.FLAG_SHOW_UI)
             shownPercent = target
         } catch (e: SecurityException) {
             KeyLog.note("volume negado: ${e.message}")
@@ -238,7 +246,7 @@ class SystemActions(private val service: AccessibilityService) {
     }
 
     fun toggleMute() {
-        audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, 0)
+        audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI)
     }
 
     fun sendMediaKey(keyCode: Int) {
@@ -337,9 +345,15 @@ class SystemActions(private val service: AccessibilityService) {
     }
 
     fun setInternalScreenOff(off: Boolean) {
-        val valStr = if (off) "0" else "255"
         io.execute {
-            shell().run("settings put system screen_brightness $valStr")
+            val sh = shell()
+            if (off) {
+                sh.run("settings put system screen_brightness_mode 0")
+                sh.run("settings put system screen_brightness 0")
+            } else {
+                sh.run("settings put system screen_brightness 150")
+            }
+            KeyLog.note("[screen] setInternalScreenOff off=$off")
         }
     }
 
@@ -358,18 +372,13 @@ class SystemActions(private val service: AccessibilityService) {
 
             sh.run("settings put system performance_mode $targetMode")
             sh.run("settings put system ayn_performance_mode $targetMode")
+            sh.run("settings put system custom_performance_mode $targetMode")
             sh.run("setprop sys.performance.mode $targetMode")
             sh.run("am broadcast -a com.ayn.system.PERFORMANCE_MODE_CHANGED --ei mode $targetMode")
             sh.run("am broadcast -a com.ayn.setting.PERFORMANCE_CHANGED --ei mode $targetMode")
 
-            val readBackMode = getPerformanceProfile()
-            val match = (readBackMode == targetMode)
             val label = PERF_LABELS.getOrNull(targetMode) ?: "Desconhecido"
-            KeyLog.note("[perf] setPerformanceProfile target=$targetMode readBack=$readBackMode match=$match label=$label")
-
-            if (!match && readBackMode in 0..2) {
-                sp.edit().putInt("perf_mode", readBackMode).apply()
-            }
+            KeyLog.note("[perf] setPerformanceProfile target=$targetMode label=$label")
         }
     }
 
@@ -385,8 +394,15 @@ class SystemActions(private val service: AccessibilityService) {
     }
 
     fun setFanMode(mode: Int) {
+        val targetMode = mode.coerceIn(0, 4)
         io.execute {
-            shell().run("settings put system fan_mode $mode")
+            val sh = shell()
+            sh.run("settings put system fan_mode $targetMode")
+            sh.run("settings put system custom_fan_mode $targetMode")
+            sh.run("setprop sys.fan.mode $targetMode")
+            sh.run("am broadcast -a com.ayn.system.FAN_MODE_CHANGED --ei mode $targetMode")
+            sh.run("am broadcast -a com.ayn.setting.FAN_CHANGED --ei mode $targetMode")
+            KeyLog.note("[fan] setFanMode target=$targetMode")
         }
     }
 
